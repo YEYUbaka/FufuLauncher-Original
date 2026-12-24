@@ -81,7 +81,7 @@ jobs:
     - name: Checkout FufuLauncher.CaptureApp
       uses: actions/checkout@v4
       with:
-        repository: rhli1327/FufuLauncher.CaptureApp
+        repository: Galaxy-Goose/FufuLauncher.CaptureApp
         path: FufuLauncher.CaptureApp_Repo
 
     - name: Setup NuGet
@@ -193,11 +193,98 @@ jobs:
         name: FuFuPlugin-Bundle
         path: FuFuPlugin_Bundle.zip
 
+    - name: Checkout FufuLauncher.SidePlugins
+      uses: actions/checkout@v4
+      with:
+        repository: Space3044/FufuLauncher.SidePlugins
+        path: FufuLauncher.SidePlugins_Repo
+
+    - name: Build YuanShen-UnlockerLite and Package Mainstream Side Plugins
+      shell: pwsh
+      run: |
+        $ErrorActionPreference = "Stop"
+        $bundleDir = "MainstreamPlugins"
+        New-Item -ItemType Directory -Force -Path $bundleDir | Out-Null
+
+        # 1. Build YuanShen-UnlockerLite from source
+        $ulDir = "FufuLauncher.SidePlugins_Repo\YuanShen-UnlockerLite"
+        $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+        $ver = if (Test-Path $vswhere) { & $vswhere -latest -property installationVersion } else { "18.0" }
+        $toolset = if ($ver -like '18.*') { 'v145' } else { 'v143' }
+        Write-Host "Building YuanShen-UnlockerLite with PlatformToolset=$toolset (VS $ver)"
+        msbuild "$ulDir\YuanShen-UnlockerLite.vcxproj" /p:Configuration=Release /p:Platform=x64 /p:PlatformToolset=$toolset /m /nologo /v:minimal
+        if ($LASTEXITCODE -ne 0) {
+            Write-Warning "YuanShen-UnlockerLite build failed with exit code $LASTEXITCODE; continuing with other plugins."
+        } else {
+            $ulZip = Join-Path $ulDir "x64\Release\YuanShen-UnlockerLite.zip"
+            if (Test-Path $ulZip) {
+                Copy-Item $ulZip -Destination "$bundleDir\YuanShen-UnlockerLite.zip" -Force
+            } else {
+                $ulDll = Get-ChildItem -Path $ulDir -Filter "YuanShen-UnlockerLite.dll" -Recurse | Select-Object -First 1
+                $ulCfg = Get-ChildItem -Path $ulDir -Filter "Config.ini" -Recurse | Select-Object -First 1
+                if ($ulDll) {
+                    $ulStage = "UnlockerLiteStaging"
+                    New-Item -ItemType Directory -Force -Path $ulStage | Out-Null
+                    Copy-Item $ulDll.FullName -Destination $ulStage -Force
+                    if ($ulCfg) { Copy-Item $ulCfg.FullName -Destination $ulStage -Force }
+                    Compress-Archive -Path "$ulStage\*" -DestinationPath "$bundleDir\YuanShen-UnlockerLite.zip" -Force
+                }
+            }
+        }
+
+        # 2. Copy Autopickup (binary + config) from SidePlugins repo
+        $autoDir = "FufuLauncher.SidePlugins_Repo\release\Autopickup"
+        if (Test-Path $autoDir) {
+            Compress-Archive -Path "$autoDir\*" -DestinationPath "$bundleDir\Autopickup.zip" -Force
+        }
+
+        # 3. Download mainstream standalone plugin releases
+        $downloads = @(
+            @{ Name = "DisplayCD-1.1.9.zip"; Url = "https://github.com/ChiyukiKazama/Skill-CD-Display-Plugin-for-FufuLauncher/releases/download/v1.1.9/DisplayCD-1.1.9.zip" },
+            @{ Name = "MainUICustomizer-1.1.1.zip"; Url = "https://github.com/ChiyukiKazama/Main-UI-Custom-Plugin-for-FufuLauncher/releases/download/v1.1.1/MainUICustomizer-1.1.1.zip" },
+            @{ Name = "GamepadCustomPlugin-1.2.2.zip"; Url = "https://github.com/ChiyukiKazama/Gamepad-Custom-Plugin-for-FufuLauncher/releases/download/v1.2.2/GamepadCustomPlugin-1.2.2.zip" },
+            @{ Name = "GSBrowserOverlay-portable.zip"; Url = "https://github.com/YAXI22/gs-browser-overlay/releases/download/v1.4.6/GSBrowserOverlay-portable.zip" }
+        )
+        foreach ($d in $downloads) {
+            $dest = Join-Path $bundleDir $d.Name
+            Write-Host "Downloading $($d.Name)..."
+            Invoke-WebRequest -Uri $d.Url -OutFile $dest -MaximumRedirection 5 -TimeoutSec 60
+        }
+
+        # 4. Write README for the bundle
+        $readme = @"
+        FufuLauncher 主流副插件合集包
+        =============================
+
+        包含内容（均已从 GitHub 开源仓库或备份仓库收集/构建）：
+        1. DisplayCD-1.1.9.zip            - 全队技能 CD 显示 (ChiyukiKazama/Skill-CD-Display-Plugin-for-FufuLauncher v1.1.9)
+        2. MainUICustomizer-1.1.1.zip     - 主界面 UI 自定义 (ChiyukiKazama/Main-UI-Custom-Plugin-for-FufuLauncher v1.1.1)
+        3. GamepadCustomPlugin-1.2.2.zip  - 手柄自定义 (ChiyukiKazama/Gamepad-Custom-Plugin-for-FufuLauncher v1.2.2)
+        4. GSBrowserOverlay-portable.zip  - 游戏内悬浮浏览器 (YAXI22/gs-browser-overlay v1.4.6)
+        5. Autopickup.zip                 - 自动拾取，含 DLL 与 config.ini，无公开源码 (Space3044/FufuLauncher.SidePlugins)
+        6. YuanShen-UnlockerLite.zip      - 轻量帧率/FOV 解锁插件（若构建成功则包含，来源 Space3044/FufuLauncher.SidePlugins）
+
+        提示：
+        - 主插件 (FuFuPlugin) 请单独查看 Release 中的 FuFuPlugin_Bundle.zip 或便携版内 Plugins/FuFuPlugin。
+        - 各副插件均为第三方开源/留存产物，使用前请留意游戏版本兼容性与安全性。
+        "@
+        Set-Content -Path "$bundleDir\README-Plugins.txt" -Value $readme -Encoding utf8
+
+        Get-ChildItem -Path $bundleDir | Format-Table Name, Length -AutoSize
+        Compress-Archive -Path "$bundleDir\*" -DestinationPath "FufuLauncher-SidePlugins-Bundle.zip" -Force
+
+    - name: Upload SidePlugins Bundle Artifact
+      uses: actions/upload-artifact@v4
+      with:
+        name: FufuLauncher-SidePlugins-Bundle
+        path: FufuLauncher-SidePlugins-Bundle.zip
+
     - name: Generate SHA256 Checksums
       shell: pwsh
       run: |
         $files = @("FufuLauncher-Portable.zip", $env:EXE_PATH)
         if (Test-Path "FuFuPlugin_Bundle.zip") { $files += "FuFuPlugin_Bundle.zip" }
+        if (Test-Path "FufuLauncher-SidePlugins-Bundle.zip") { $files += "FufuLauncher-SidePlugins-Bundle.zip" }
         $lines = foreach ($f in $files) {
             $hash = (Get-FileHash $f -Algorithm SHA256).Hash.ToLower()
             $name = Split-Path $f -Leaf
@@ -216,11 +303,19 @@ jobs:
         $notes = @"
         Automated unsigned build from GitHub Actions.
 
+        ### Changes
+        - Fix ``AchievementWindow`` crash when closing the window while reading achievements (``The WinUI Desktop Window object has already been closed``)
+        - Bump version to **$tag**
+        - Switch ``CaptureApp`` checkout mirror to ``Galaxy-Goose/FufuLauncher.CaptureApp`` (previous mirror went 404)
+        - Bundle mainstream side plugins into ``FufuLauncher-SidePlugins-Bundle.zip`` (DisplayCD, MainUICustomizer, GamepadCustomPlugin, GSBrowserOverlay, Autopickup, YuanShen-UnlockerLite)
+
+        ### Build Info
         - **Version**: $tag
         - **Built at**: $buildTime
         - **Workflow run**: $($env:GITHUB_SERVER_URL)/$($env:GITHUB_REPOSITORY)/actions/runs/$($env:GITHUB_RUN_ID)
         - **UnlockerIsland**: ``ChiyukiKazama/FufuLauncher.UnlockerIsland``
-        - **CaptureApp**: ``rhli1327/FufuLauncher.CaptureApp``
+        - **CaptureApp**: ``Galaxy-Goose/FufuLauncher.CaptureApp``
+        - **SidePlugins**: ``Space3044/FufuLauncher.SidePlugins``
 
         > Note: Binaries are unsigned. Verify integrity with ``SHA256SUMS.txt`` if needed.
         "@
@@ -228,6 +323,7 @@ jobs:
 
         $assets = @("FufuLauncher-Portable.zip", $env:EXE_PATH, "SHA256SUMS.txt")
         if (Test-Path "FuFuPlugin_Bundle.zip") { $assets += "FuFuPlugin_Bundle.zip" }
+        if (Test-Path "FufuLauncher-SidePlugins-Bundle.zip") { $assets += "FufuLauncher-SidePlugins-Bundle.zip" }
 
         gh release view $tag --repo $env:GITHUB_REPOSITORY *> $null
         if ($LASTEXITCODE -eq 0) {
