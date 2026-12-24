@@ -30,6 +30,7 @@ public sealed partial class AchievementWindow : Window, INotifyPropertyChanged
     private Dictionary<AchievementItem, int> _itemUids = new();
     private HttpListener _listener;
     private bool _keepRunning = true;
+    private bool _isClosed;
     private bool _isBatchProcessing;
     private readonly string _archivesDir;
     private readonly string _profileRecordPath;
@@ -95,6 +96,7 @@ public sealed partial class AchievementWindow : Window, INotifyPropertyChanged
         StartLocalServer();
         Closed += (s, e) =>
         {
+            _isClosed = true;
             _keepRunning = false;
             _listener?.Close();
         };
